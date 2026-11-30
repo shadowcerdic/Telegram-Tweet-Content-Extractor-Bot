@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import signal
 import tempfile
 import time
@@ -62,6 +63,8 @@ from reddit_client import (
     direct_video,
     downloaded_reddit_video,
     fetch_post_video,
+    is_share_link,
+    resolve_share_link,
 )
 from telegram_api import (
     TelegramError,
@@ -395,9 +398,11 @@ def handle_pinterest(ctx: Ctx, link: str, _siblings: frozenset[str] = frozenset(
         status.finish()
         return True
     except PinterestOversizedError as exc:
+        log.warning("Pinterest %s: %s", link, exc)
         status.error(f"⚠️ {exc}")
         return False
     except PinterestError as exc:
+        log.warning("Pinterest %s: %s", link, exc)
         status.error(f"❌ {exc}")
         return False
     except Exception:  # noqa: BLE001 - one bad link must not stop the bot
@@ -414,6 +419,12 @@ def handle_reddit(ctx: Ctx, link: str, _siblings: frozenset[str] = frozenset()) 
     """
     status = Status(ctx, "⏳ در حال بررسی لینک ردیت...")
     try:
+        if is_share_link(link):
+            # An app share link hides the real post behind a 301 that only the
+            # WARP proxy gets from this server; resolve it, then treat it as a post.
+            status.update("🔗 در حال بازکردن لینک اشتراک ردیت...")
+            link = resolve_share_link(link)
+            log.info("Reddit share link -> %s", link)
         image = direct_image(link)
         if image is not None:
             log.info("Reddit direct image: %s", link)
@@ -436,9 +447,11 @@ def handle_reddit(ctx: Ctx, link: str, _siblings: frozenset[str] = frozenset()) 
         status.finish()
         return True
     except RedditOversizedError as exc:
+        log.warning("Reddit %s: %s", link, exc)
         status.error(f"⚠️ {exc}")
         return False
     except RedditError as exc:
+        log.warning("Reddit %s: %s", link, exc)
         status.error(f"❌ {exc}")
         return False
     except Exception:  # noqa: BLE001 - one bad link must not stop the bot
@@ -866,6 +879,10 @@ def process_message(message: dict[str, Any]) -> None:
         jobs += [(handle_pinterest, link) for link in extract_pinterest_links(text)]
     if constants.REDDIT_FETCH != "off":
         jobs += [(handle_reddit, link) for link in extract_reddit_links(text)]
+    if not jobs and re.search(r"pinterest|pin\.it|reddit|redd\.it", text, re.IGNORECASE):
+        # "Nothing happened" must leave a trace: a link to a new site that no
+        # pattern recognised is logged (first 120 chars) instead of dropped.
+        log.info("link text matched no handler: %r", text[:120])
 
     delivered = False
     for handler, link_id in jobs[:MAX_LINKS_PER_MESSAGE]:

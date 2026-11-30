@@ -16,7 +16,7 @@ from yt_dlp.utils import DownloadError
 import constants
 from constants import CAPTION_LIMIT, MAX_UPLOAD_BYTES, REQUEST_TIMEOUT
 from downloader import ffmpeg_location
-from helpers import REDDIT_IMAGE_RE, REDDIT_VIDEO_RE
+from helpers import REDDIT_IMAGE_RE, REDDIT_SHARE_RE, REDDIT_VIDEO_RE
 from models import MediaItem
 
 log = logging.getLogger(__name__)
@@ -114,6 +114,50 @@ def direct_image(url: str) -> MediaItem | None:
     if not REDDIT_IMAGE_RE.match(url):
         return None
     return MediaItem("photo", url)
+
+
+def is_share_link(link: str) -> bool:
+    """An app share link (``reddit.com/[r/<sub>/]s/<code>``) rather than a post URL."""
+    return bool(REDDIT_SHARE_RE.match(link))
+
+
+def resolve_share_link(link: str) -> str:
+    """Canonical post URL behind an app share link.
+
+    The 301 is served by Reddit's edge, which answers 403 to this server's
+    own IP; the WARP socks proxy (``REDDIT_SHARE_PROXY``, needs PySocks) is
+    tried first and a direct request second.
+    """
+    attempts: list[dict[str, str] | None] = []
+    proxy = constants.REDDIT_SHARE_PROXY
+    if proxy and proxy.lower() != "off":
+        attempts.append({"http": proxy, "https": proxy})
+    attempts.append(None)
+    location = ""
+    for proxies in attempts:
+        route = "proxy" if proxies else "direct"
+        try:
+            response = _session.get(
+                link, timeout=REQUEST_TIMEOUT, allow_redirects=False, proxies=proxies,
+            )
+        except requests.RequestException as exc:
+            log.warning("Reddit share link via %s failed: %s", route, exc)
+            continue
+        location = response.headers.get("Location", "") if response.status_code in (301, 302, 303, 307, 308) else ""
+        if location:
+            log.info("Reddit share link resolved via %s", route)
+            break
+        log.warning("Reddit share link via %s: http %s", route, response.status_code)
+    if not location:
+        raise RedditError("باز کردن لینک اشتراک ردیت ممکن نشد؛ کمی بعد دوباره تلاش کنید.")
+    post = _POST_RE.search(location.split("?", 1)[0])
+    if not post:
+        raise RedditError("این لینک اشتراک ردیت به یک پست ختم نمی‌شود.")
+    prefix = ""
+    if post.group(1) and post.group(2):
+        kind = "u" if post.group(1).lower() in {"u", "user"} else "r"
+        prefix = f"{kind}/{post.group(2)}/"
+    return f"https://www.reddit.com/{prefix}comments/{post.group(3)}/"
 
 
 def build_post_caption(video: RedditVideo, max_length: int = CAPTION_LIMIT) -> str:

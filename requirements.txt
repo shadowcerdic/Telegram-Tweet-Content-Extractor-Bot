@@ -1,4 +1,4 @@
-requests>=2.31,<3
+requests[socks]>=2.31,<3  # PySocks: Reddit share-link redirects go through the WARP socks proxy
 python-dotenv>=1.0,<2
 instaloader>=4.10,<5
 yt-dlp>=2026.1.1

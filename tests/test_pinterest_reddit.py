@@ -5,6 +5,8 @@ import sys
 import unittest
 from unittest import mock
 
+import requests
+
 import constants
 import downloader
 import helpers
@@ -29,15 +31,18 @@ from reddit_client import (
     direct_image,
     direct_video,
     fetch_post_video,
+    is_share_link,
+    resolve_share_link,
 )
 
 
-def _response(status=200, body=None, url="", text=None):
+def _response(status=200, body=None, url="", text=None, location=None):
     response = mock.Mock()
     response.status_code = status
     response.url = url
     response.text = text if text is not None else (json.dumps(body) if body is not None else "")
     response.json.return_value = body
+    response.headers = {"Location": location} if location else {}
     return response
 
 
@@ -119,6 +124,19 @@ class LinkExtraction(unittest.TestCase):
     def test_empty_and_unrelated_text(self):
         self.assertEqual(helpers.extract_pinterest_links(""), [])
         self.assertEqual(helpers.extract_reddit_links("hello https://x.com/a/status/1"), [])
+
+    def test_app_share_links_are_recognised_and_ordered(self):
+        share = "https://www.reddit.com/r/PERSIAN/s/MzsFYUgJM8"
+        self.assertEqual(helpers.extract_reddit_links(share), [share + "/"])
+        self.assertEqual(helpers.extract_reddit_links("see https://www.reddit.com/s/ab12cd34 now"),
+                         ["https://www.reddit.com/s/ab12cd34/"])
+        # dedupe by code, text order with a regular post link, share link first
+        text = f"{share} https://www.reddit.com/r/videos/comments/6rrwyj/ {share}?x=1"
+        self.assertEqual(helpers.extract_reddit_links(text),
+                         [share + "/", "https://www.reddit.com/r/videos/comments/6rrwyj/"])
+        self.assertTrue(is_share_link(share + "/"))
+        self.assertFalse(is_share_link("https://www.reddit.com/r/videos/comments/6rrwyj/"))
+        self.assertFalse(is_share_link("https://www.reddit.com/r/videos/s/"))
 
 
 class PinterestClient(unittest.TestCase):
@@ -273,6 +291,53 @@ class RedditClient(unittest.TestCase):
         self.assertEqual(direct_image("https://i.redd.it/abc123.jpg"), MediaItem("photo", "https://i.redd.it/abc123.jpg"))
         self.assertIsNone(direct_image("https://i.redd.it/abc123.exe"))
         self.session.get.assert_not_called()
+
+    SHARE = "https://www.reddit.com/r/PERSIAN/s/MzsFYUgJM8/"
+    TARGET = ("https://www.reddit.com/r/PERSIAN/comments/1y68wuh/in_other_words_x/"
+              "?share_id=zhzJLO1qdxOVYpJPMLHZ0&utm_content=1&utm_medium=ios_app")
+    CANONICAL = "https://www.reddit.com/r/PERSIAN/comments/1y68wuh/"
+
+    def test_share_link_resolves_through_the_proxy_first(self):
+        self.session.get.return_value = _response(301, location=self.TARGET)
+        self.assertEqual(resolve_share_link(self.SHARE), self.CANONICAL)
+        call = self.session.get.call_args
+        self.assertEqual(call.args[0], self.SHARE)
+        self.assertFalse(call.kwargs["allow_redirects"])
+        self.assertEqual(call.kwargs["proxies"], {"http": constants.REDDIT_SHARE_PROXY,
+                                                  "https": constants.REDDIT_SHARE_PROXY})
+
+    def test_share_link_falls_back_to_direct_when_the_proxy_is_unusable(self):
+        self.session.get.side_effect = [
+            requests.exceptions.InvalidSchema("Missing dependencies for SOCKS support."),
+            _response(301, location=self.TARGET),
+        ]
+        self.assertEqual(resolve_share_link(self.SHARE), self.CANONICAL)
+        self.assertIsNone(self.session.get.call_args_list[1].kwargs["proxies"])
+
+    def test_share_link_off_never_touches_the_proxy(self):
+        self.session.get.return_value = _response(301, location=self.TARGET)
+        with mock.patch.object(constants, "REDDIT_SHARE_PROXY", "off"):
+            # the subreddit comes from the redirect target, not from the share link
+            self.assertEqual(resolve_share_link("https://www.reddit.com/s/ab12cd34/"), self.CANONICAL)
+        self.assertEqual(self.session.get.call_count, 1)
+        self.assertIsNone(self.session.get.call_args.kwargs["proxies"])
+
+    def test_share_link_blocked_everywhere_is_a_persian_single_line(self):
+        self.session.get.side_effect = [_response(403), _response(403)]
+        with self.assertRaises(reddit_client.RedditError) as ctx:
+            resolve_share_link(self.SHARE)
+        self.assertEqual(len(str(ctx.exception).splitlines()), 1)
+        self.session.get.side_effect = [_response(301, location="https://www.reddit.com/user/someone/"),
+                                        _response(301, location="https://www.reddit.com/user/someone/")]
+        with self.assertRaises(reddit_client.RedditError) as ctx:
+            resolve_share_link(self.SHARE)
+        self.assertIn("پست", str(ctx.exception))
+
+    def test_share_link_to_a_user_post_keeps_the_u_prefix(self):
+        self.session.get.side_effect = [_response(403), _response(
+            302, location="https://www.reddit.com/user/Someone/comments/abc123/x/?x=1")]
+        self.assertEqual(resolve_share_link("https://www.reddit.com/s/ab12cd34/"),
+                         "https://www.reddit.com/u/Someone/comments/abc123/")
 
 
 class _FakeYDL:
@@ -462,6 +527,37 @@ class Handlers(unittest.TestCase):
         self.assertEqual(self.m["edit_message_text"].call_args.args[2], f"❌ {message}")
         self.m["send_media"].assert_not_called()
 
+    def test_reddit_share_link_is_resolved_then_treated_as_a_post(self):
+        share = "https://www.reddit.com/r/PERSIAN/s/MzsFYUgJM8/"
+        canonical = "https://www.reddit.com/r/PERSIAN/comments/1y68wuh/"
+        video = RedditVideo(post_id="1y68wuh", url=canonical, video_id="fvd5ww17x1s91", title="T")
+
+        @contextlib.contextmanager
+        def fake_download(video_id):
+            yield MediaItem("video", "/tmp/x/reddit.mp4")
+
+        with mock.patch.object(main, "resolve_share_link", return_value=canonical) as resolve, \
+             mock.patch.object(main, "fetch_post_video", return_value=video) as fetch, \
+             mock.patch.object(main, "downloaded_reddit_video", fake_download):
+            self.assertTrue(main.handle_reddit(self.ctx, share))
+        resolve.assert_called_once_with(share)
+        fetch.assert_called_once_with(canonical)
+        self.assertEqual(self.m["send_media"].call_args.kwargs["caption"], build_post_caption(video))
+        self.assertIn("بازکردن لینک اشتراک",
+                      " | ".join(str(c.args[2]) for c in self.m["edit_message_text"].call_args_list))
+
+    def test_reddit_and_pinterest_errors_leave_a_journal_line(self):
+        # "Nothing happened" must be diagnosable from the journal: a chat-level
+        # error (no traceback) is still logged with the offending link.
+        with mock.patch.object(main, "resolve_share_link", side_effect=reddit_client.RedditError("❌ x")):
+            with self.assertLogs(main.log, level="WARNING") as logs:
+                self.assertFalse(main.handle_reddit(self.ctx, "https://www.reddit.com/s/ab12cd34/"))
+        self.assertIn("ab12cd34", logs.output[0])
+        with mock.patch.object(main, "fetch_pin", side_effect=pinterest_client.PinterestError("❌ y")):
+            with self.assertLogs(main.log, level="WARNING") as logs:
+                self.assertFalse(main.handle_pinterest(self.ctx, "https://www.pinterest.com/pin/1/"))
+        self.assertIn("pin/1", logs.output[0])
+
     def test_status_failure_never_aborts_delivery(self):
         pin = self._photo_pin()
         self.m["send_message"].side_effect = main.TelegramError("send", "boom", 400)
@@ -520,6 +616,23 @@ class Dispatch(unittest.TestCase):
         self.h_tweet.assert_called_once()
         self.h_instagram.assert_called_once()
         self.h_youtube_prompt.assert_called_once()
+        self.h_pinterest.assert_not_called()
+        self.h_reddit.assert_not_called()
+
+    def test_app_share_link_is_routed_to_reddit(self):
+        constants.PINTEREST_FETCH = constants.REDDIT_FETCH = "on"
+        main.process_message(self._message("https://www.reddit.com/r/PERSIAN/s/MzsFYUgJM8"))
+        self.h_reddit.assert_called_once()
+        self.assertEqual(self.h_reddit.call_args.args[1], "https://www.reddit.com/r/PERSIAN/s/MzsFYUgJM8/")
+        self.h_pinterest.assert_not_called()
+
+    def test_unrecognised_link_text_leaves_a_journal_line(self):
+        # A Pinterest/Reddit URL shape no pattern knows is logged, not dropped
+        # silently; unrelated text stays out of the journal.
+        with self.assertLogs(main.log, level="INFO") as logs:
+            main.process_message(self._message("https://www.pinterest.com/ideas/"))
+        self.assertIn("matched no handler", logs.output[0])
+        self.assertIn("pinterest.com/ideas", logs.output[0])
         self.h_pinterest.assert_not_called()
         self.h_reddit.assert_not_called()
 

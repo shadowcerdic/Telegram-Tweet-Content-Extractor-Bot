@@ -12,7 +12,7 @@ A Telegram bot that extracts and translates tweet text from Twitter/X links and 
 - **X media support**: Sends tweet photos and videos
 - **Instagram support**: Downloads and sends images/videos from public posts and reels, including carousels (in the correct order)
 - **Pinterest support** (keyless): Image pins and carousels as photo(s) at full resolution, video and idea pins as MP4 up to 720p; `pin.it` short links are expanded
-- **Reddit support** (keyless, video posts): oembed + the redditmedia embed page + `v.redd.it` DASH, merged to MP4 with sound; pasted `v.redd.it` / `i.redd.it` links work too. Image posts and galleries are not retrievable without a Reddit account and get a single-line notice
+- **Reddit support** (keyless, video posts): oembed + the redditmedia embed page + `v.redd.it` DASH, merged to MP4 with sound; pasted `v.redd.it` / `i.redd.it` links and the apps' share links (`reddit.com/r/<sub>/s/<code>`, resolved through the proxy) work too. Image posts and galleries are not retrievable without a Reddit account and get a single-line notice
 - **Albums**: Multiple media are sent as Telegram albums; large sets are split into evenly sized albums
 - **Large media fallback**: If Telegram can't fetch a media URL itself (size limits, blocked host), the bot downloads it and uploads it directly (up to 50 MB)
 - **Multi-chat support**: Private chats, groups, supergroups — including forum topics
@@ -60,6 +60,7 @@ Copy `.env.example` to `.env` and fill it in:
 | `INSTAGRAM_SESSION_FILE` | – | Optional path to that session file |
 | `PINTEREST_FETCH` | `on` | `off` ignores Pinterest links (kill switch, no deploy needed) |
 | `REDDIT_FETCH` | `on` | `off` ignores Reddit links (kill switch, no deploy needed) |
+| `REDDIT_SHARE_PROXY` | `socks5h://127.0.0.1:40000` | SOCKS proxy used to follow the apps' `reddit.com/…/s/<code>` share links (Reddit answers 403 to a datacenter IP); `off` = direct only |
 | `OFFSET_FILE` | `offset.txt` | Where the last processed update id is stored |
 
 ### Instagram on a server

@@ -55,6 +55,13 @@ REDDIT_IMAGE_RE = re.compile(
     re.IGNORECASE,
 )
 REDDIT_VIDEO_RE = re.compile(r"https?://v\.redd\.it/([a-z0-9]+)", re.IGNORECASE)
+# Share links from the mobile apps (reddit.com/r/<sub>/s/<code> or
+# reddit.com/s/<code>): a 301 whose target is the real post. reddit_client
+# resolves them; here they only need to be recognised and kept in order.
+REDDIT_SHARE_RE = re.compile(
+    r"https?://(?:www\.|new\.)?reddit\.com/(?:r/([^/\s]+)/)?s/([A-Za-z0-9]{6,16})",
+    re.IGNORECASE,
+)
 
 
 def unique(items: Iterable[T]) -> list[T]:
@@ -99,7 +106,8 @@ def extract_reddit_links(text: str) -> list[str]:
     """Canonical post URLs for every Reddit link in ``text`` (posts only).
 
     Direct i.redd.it links are kept as-is; v.redd.it links become
-    ``https://v.redd.it/<id>/``. Neither needs post metadata.
+    ``https://v.redd.it/<id>/``. Neither needs post metadata. App share links
+    (``/s/<code>``) are canonicalised and resolved by the client.
     """
     if not text:
         return []
@@ -117,6 +125,13 @@ def extract_reddit_links(text: str) -> list[str]:
         found.append((m.start(), f"https://www.reddit.com/{prefix}comments/{pid}/"))
     found += [(m.start(), m.group(0)) for m in REDDIT_IMAGE_RE.finditer(text)]
     found += [(m.start(), f"https://v.redd.it/{m.group(1)}/") for m in REDDIT_VIDEO_RE.finditer(text)]
+    seen_share: set[str] = set()
+    for m in REDDIT_SHARE_RE.finditer(text):
+        if m.group(2) in seen_share:
+            continue
+        seen_share.add(m.group(2))
+        prefix = f"r/{m.group(1)}/" if m.group(1) else ""
+        found.append((m.start(), f"https://www.reddit.com/{prefix}s/{m.group(2)}/"))
     return unique(url for _, url in sorted(found))
 
 
