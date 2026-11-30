@@ -30,6 +30,32 @@ YOUTUBE_LINK_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Pinterest pins: pinterest.<tld>/pin/<id>/ with any slug or query after it.
+# Board/profile URLs do not match (they carry no pin).
+PINTEREST_PIN_RE = re.compile(
+    r"https?://(?:[a-z]{2}\.|www\.)?pinterest\.[a-z.]+/pin/(\d+)",
+    re.IGNORECASE,
+)
+# The share-sheet short link; its code says nothing about the pin, so the whole
+# URL is kept and expanded at fetch time.
+PINTEREST_SHORT_RE = re.compile(
+    r"https?://pin\.it/([A-Za-z0-9_-]+)",
+    re.IGNORECASE,
+)
+# Reddit post links: /comments/<id> with or without slug, on www/old/new/nm,
+# with or without the r/<sub> or user/<name> prefix.
+REDDIT_POST_RE = re.compile(
+    r"https?://(?:www\.|old\.|new\.|nm\.)?reddit\.com/"
+    r"(?:(r|u|user)/([^/\s]+)/)?comments/([a-z0-9]+)",
+    re.IGNORECASE,
+)
+# Direct Reddit media links (plain CDN fetches, no post metadata).
+REDDIT_IMAGE_RE = re.compile(
+    r"https?://i\.redd\.it/([A-Za-z0-9_-]+\.(?:jpe?g|png|gif|webp))",
+    re.IGNORECASE,
+)
+REDDIT_VIDEO_RE = re.compile(r"https?://v\.redd\.it/([a-z0-9]+)", re.IGNORECASE)
+
 
 def unique(items: Iterable[T]) -> list[T]:
     """De-duplicate while keeping the original order."""
@@ -52,6 +78,46 @@ def extract_tweet_ids(text: str) -> list[str]:
     if not text:
         return []
     return unique(TWEET_LINK_RE.findall(text))
+
+
+def extract_pinterest_links(text: str) -> list[str]:
+    """Canonical pin URLs for every Pinterest link in ``text``.
+
+    Long links become ``https://www.pinterest.com/pin/<id>/``; pin.it short
+    links are returned as-is so the client can expand them.
+    """
+    if not text:
+        return []
+    # Text order, so a message with several links is answered in reading order.
+    found = [(m.start(), f"https://www.pinterest.com/pin/{m.group(1)}/")
+             for m in PINTEREST_PIN_RE.finditer(text)]
+    found += [(m.start(), m.group(0)) for m in PINTEREST_SHORT_RE.finditer(text)]
+    return unique(url for _, url in sorted(found))
+
+
+def extract_reddit_links(text: str) -> list[str]:
+    """Canonical post URLs for every Reddit link in ``text`` (posts only).
+
+    Direct i.redd.it links are kept as-is; v.redd.it links become
+    ``https://v.redd.it/<id>/``. Neither needs post metadata.
+    """
+    if not text:
+        return []
+    found: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for m in REDDIT_POST_RE.finditer(text):
+        kind, name, pid = m.group(1), m.group(2), m.group(3)
+        if pid in seen:
+            continue
+        seen.add(pid)
+        prefix = ""
+        if kind and name:
+            kind = "u" if kind.lower() in {"u", "user"} else "r"
+            prefix = f"{kind}/{name}/"
+        found.append((m.start(), f"https://www.reddit.com/{prefix}comments/{pid}/"))
+    found += [(m.start(), m.group(0)) for m in REDDIT_IMAGE_RE.finditer(text)]
+    found += [(m.start(), f"https://v.redd.it/{m.group(1)}/") for m in REDDIT_VIDEO_RE.finditer(text)]
+    return unique(url for _, url in sorted(found))
 
 
 def normalize_tweet_text(text: str | None) -> str:

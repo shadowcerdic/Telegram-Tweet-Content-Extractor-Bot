@@ -3,3 +3,6 @@ python-dotenv>=1.0,<2
 instaloader>=4.10,<5
 yt-dlp>=2026.1.1
 pillow>=10,<13
+# Static ffmpeg bundled in the wheel: /usr/local/bin/ffmpeg is a symlink into
+# /root, which the unit's ProtectHome=yes hides, so every yt-dlp merge failed.
+imageio-ffmpeg>=0.6,<1

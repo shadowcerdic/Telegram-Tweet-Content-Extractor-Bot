@@ -11,6 +11,8 @@ A Telegram bot that extracts and translates tweet text from Twitter/X links and 
 - **Translation fallback**: FxTwitter's translate backend drops certain (tweet, language) pairs outright; the bot retries once and then falls back to Google's keyless web endpoint, and announces "ترجمه در دسترس نبود" when neither worked
 - **X media support**: Sends tweet photos and videos
 - **Instagram support**: Downloads and sends images/videos from public posts and reels, including carousels (in the correct order)
+- **Pinterest support** (keyless): Image pins and carousels as photo(s) at full resolution, video and idea pins as MP4 up to 720p; `pin.it` short links are expanded
+- **Reddit support** (keyless, video posts): oembed + the redditmedia embed page + `v.redd.it` DASH, merged to MP4 with sound; pasted `v.redd.it` / `i.redd.it` links work too. Image posts and galleries are not retrievable without a Reddit account and get a single-line notice
 - **Albums**: Multiple media are sent as Telegram albums; large sets are split into evenly sized albums
 - **Large media fallback**: If Telegram can't fetch a media URL itself (size limits, blocked host), the bot downloads it and uploads it directly (up to 50 MB)
 - **Multi-chat support**: Private chats, groups, supergroups — including forum topics
@@ -56,6 +58,8 @@ Copy `.env.example` to `.env` and fill it in:
 | `PROCESS_EDITED_MESSAGES` | `0` | `1` to reply again when a message is edited |
 | `INSTAGRAM_USERNAME` | – | Username of a saved Instaloader session (see below) |
 | `INSTAGRAM_SESSION_FILE` | – | Optional path to that session file |
+| `PINTEREST_FETCH` | `on` | `off` ignores Pinterest links (kill switch, no deploy needed) |
+| `REDDIT_FETCH` | `on` | `off` ignores Reddit links (kill switch, no deploy needed) |
 | `OFFSET_FILE` | `offset.txt` | Where the last processed update id is stored |
 
 ### Instagram on a server
@@ -95,7 +99,9 @@ No network, token, or `instaloader` needed.
 | `x_client.py` | Fetches tweets (and quoted tweets) via FxTwitter, translation layers |
 | `translator.py` | Keyless Google web translation used when FxTwitter returns none |
 | `instagram_client.py` | Downloads Instagram posts into a private temp dir |
-| `downloader.py` | Downloads remote media for the upload fallback |
+| `pinterest_client.py` | Pinterest pin metadata (anonymous PinResource) and video pins via yt-dlp |
+| `reddit_client.py` | Reddit video posts (oembed + redditmedia embed + v.redd.it DASH) |
+| `downloader.py` | Downloads remote media for the upload fallback; locates ffmpeg for yt-dlp |
 | `helpers.py` | Link regexes, text/album chunking, reply text, offset file |
 | `models.py` | `MediaItem` (photo/video by URL or local path) |
 | `constants.py` | Settings |

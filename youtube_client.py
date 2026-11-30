@@ -12,6 +12,7 @@ import yt_dlp
 from yt_dlp.utils import DownloadError
 
 from constants import MAX_UPLOAD_BYTES, YOUTUBE_PROXY
+from downloader import ffmpeg_location
 
 log = logging.getLogger(__name__)
 
@@ -128,6 +129,11 @@ def download_youtube_media(video_id: str, fmt_key: str) -> Iterator[tuple[str, s
     }
     if YOUTUBE_PROXY:
         ydl_opts["proxy"] = YOUTUBE_PROXY
+    # The unit's ProtectHome hides /usr/local/bin/ffmpeg (a symlink into /root);
+    # without this every bestvideo+bestaudio merge failed inside the service.
+    location = ffmpeg_location()
+    if location:
+        ydl_opts["ffmpeg_location"] = location
 
     try:
         title = "YouTube Video"

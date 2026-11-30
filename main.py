@@ -31,6 +31,8 @@ from helpers import (
     chunk_media_items,
     chunk_text,
     extract_instagram_shortcodes,
+    extract_pinterest_links,
+    extract_reddit_links,
     extract_tweet_ids,
     extract_youtube_ids,
     fa_number,
@@ -43,6 +45,24 @@ from helpers import (
 )
 from instagram_client import MediaFetchError, downloaded_instagram_media, purge_temp_dir
 from models import MediaItem
+from pinterest_client import (
+    PinterestError,
+    PinterestOversizedError,
+    build_pin_caption,
+    downloaded_pin_video,
+    fetch_pin,
+    pin_photo_items,
+    pin_url,
+)
+from reddit_client import (
+    RedditError,
+    RedditOversizedError,
+    build_post_caption,
+    direct_image,
+    direct_video,
+    downloaded_reddit_video,
+    fetch_post_video,
+)
 from telegram_api import (
     TelegramError,
     answer_callback_query,
@@ -345,6 +365,85 @@ def handle_instagram(ctx: Ctx, shortcode: str, _siblings: frozenset[str] = froze
     except Exception:  # noqa: BLE001 - one bad link must not stop the bot
         log.exception("Instagram link failed: %s", shortcode)
         status.error("❌ خطا در پردازش لینک اینستاگرام.")
+        return False
+
+
+def handle_pinterest(ctx: Ctx, link: str, _siblings: frozenset[str] = frozenset()) -> bool:
+    """Deliver a Pinterest pin: photo(s) by URL, or a video/idea pin as a file.
+
+    True only when media actually went out.
+    """
+    status = Status(ctx, "⏳ در حال بررسی لینک پینترست...")
+    try:
+        pin = fetch_pin(pin_url(link))
+        caption = build_pin_caption(pin)
+        if pin.is_video:
+            status.update("📥 در حال دانلود ویدیو از پینترست...")
+            with downloaded_pin_video(pin) as item:
+                log.info("Pinterest %s: kind=video file=%s", pin.pin_id, item.source.rsplit("/", 1)[-1])
+                status.update("📤 در حال ارسال مدیا...")
+                deliver(ctx, [item], caption)
+        else:
+            items = pin_photo_items(pin)
+            if not items:
+                log.warning("Pinterest %s: photo pin carries no image url", pin.pin_id)
+                status.error("❌ تصویری برای این پین پینترست پیدا نشد.")
+                return False
+            log.info("Pinterest %s: kind=photo items=%d", pin.pin_id, len(items))
+            status.update("📤 در حال ارسال مدیا...")
+            deliver(ctx, items, caption)
+        status.finish()
+        return True
+    except PinterestOversizedError as exc:
+        status.error(f"⚠️ {exc}")
+        return False
+    except PinterestError as exc:
+        status.error(f"❌ {exc}")
+        return False
+    except Exception:  # noqa: BLE001 - one bad link must not stop the bot
+        log.exception("Pinterest link failed: %s", link)
+        status.error("❌ خطا در پردازش لینک پینترست.")
+        return False
+
+
+def handle_reddit(ctx: Ctx, link: str, _siblings: frozenset[str] = frozenset()) -> bool:
+    """Deliver a Reddit video post, or a pasted direct i.redd.it / v.redd.it link.
+
+    Image posts and galleries have no keyless path from this server; the user
+    gets a single Persian line saying so. True only when media went out.
+    """
+    status = Status(ctx, "⏳ در حال بررسی لینک ردیت...")
+    try:
+        image = direct_image(link)
+        if image is not None:
+            log.info("Reddit direct image: %s", link)
+            status.update("📤 در حال ارسال مدیا...")
+            deliver(ctx, [image], f"🔗 {link}")
+            status.finish()
+            return True
+        video = direct_video(link)
+        if video is not None:
+            caption = f"🔗 {link}"  # a bare CDN link carries no post metadata
+        else:
+            video = fetch_post_video(link)
+            caption = build_post_caption(video)
+        status.update("📥 در حال دانلود ویدیو از ردیت...")
+        with downloaded_reddit_video(video.video_id) as item:
+            log.info("Reddit %s: video_id=%s file=%s", video.post_id, video.video_id,
+                     item.source.rsplit("/", 1)[-1])
+            status.update("📤 در حال ارسال مدیا...")
+            deliver(ctx, [item], caption)
+        status.finish()
+        return True
+    except RedditOversizedError as exc:
+        status.error(f"⚠️ {exc}")
+        return False
+    except RedditError as exc:
+        status.error(f"❌ {exc}")
+        return False
+    except Exception:  # noqa: BLE001 - one bad link must not stop the bot
+        log.exception("Reddit link failed: %s", link)
+        status.error("❌ خطا در پردازش لینک ردیت.")
         return False
 
 
@@ -761,6 +860,12 @@ def process_message(message: dict[str, Any]) -> None:
     ] + [
         (handle_youtube_prompt, yt_id) for yt_id in extract_youtube_ids(text)
     ]
+    # Newer sites are appended behind the kill switches, so the pre-feature
+    # job list above stays byte-identical when both knobs are "off".
+    if constants.PINTEREST_FETCH != "off":
+        jobs += [(handle_pinterest, link) for link in extract_pinterest_links(text)]
+    if constants.REDDIT_FETCH != "off":
+        jobs += [(handle_reddit, link) for link in extract_reddit_links(text)]
 
     delivered = False
     for handler, link_id in jobs[:MAX_LINKS_PER_MESSAGE]:

@@ -88,6 +88,23 @@ THREAD_FETCH = os.getenv("THREAD_FETCH", "on").strip().lower()
 # YouTube downloader proxy (Cloudflare WARP default on VPS to avoid datacenter IP bot detection)
 YOUTUBE_PROXY = os.getenv("YOUTUBE_PROXY", "socks5://127.0.0.1:40000").strip()
 
+# --- Pinterest / Reddit ----------------------------------------------------------
+# Both sites are fetched keyless and direct from the server's own IP (measured:
+# Pinterest's PinResource API, pin.it, i.pinimg.com, Reddit's oembed, its
+# redditmedia embed page and v.redd.it all answer without the proxy). "off"
+# restores the pre-feature behaviour (links ignored) without a deploy, in case
+# either site changes its edge blocking.
+PINTEREST_FETCH = os.getenv("PINTEREST_FETCH", "on").strip().lower()
+REDDIT_FETCH = os.getenv("REDDIT_FETCH", "on").strip().lower()
+PINTEREST_API_URL = "https://www.pinterest.com/resource/PinResource/get/"
+REDDIT_OEMBED_URL = "https://www.reddit.com/oembed"
+REDDIT_MEDIAEMBED_URL = "https://www.redditmedia.com/mediaembed/"
+# A browser-like UA: the anonymous endpoints answer 403 to the library default.
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
 # --- Fixed settings ------------------------------------------------------------
 TELEGRAM_API_ROOT = "https://api.telegram.org"
 OFFSET_FILE = os.getenv("OFFSET_FILE", "offset.txt")
